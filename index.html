@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Jelly Tower</title>
+<script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#5ec8f2;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{display:block;width:100%;height:100%}
+#mute{position:fixed;top:10px;right:10px;font:700 14px system-ui,sans-serif;border:0;border-radius:20px;padding:9px 14px;background:#fff;color:#27305a;cursor:pointer}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<button id="mute">Sound: on</button>
+<script>
+const c=document.getElementById('c'),g=c.getContext('2d'),mb=document.getElementById('mute');
+const W=480,VH=640,H=44,COL=['#ff5d8f','#ffb627','#7ed957','#9b6bff','#ff7b3d','#2fd4c4'];
+let s,ox,oy,cw,ch,state='start',stack,cur,score,combo,cam,debris,msg,msgT,overT,best=0,muted=false,ac;
+try{best=+localStorage.getItem('jellyBest')||0}catch(e){}
+
+function resize(){
+  const d=Math.min(devicePixelRatio||1,2);
+  cw=innerWidth;ch=innerHeight;c.width=cw*d;c.height=ch*d;g.setTransform(d,0,0,d,0,0);
+  s=Math.min(cw/W,ch/VH);ox=(cw-W*s)/2;oy=ch-VH*s;
+}
+addEventListener('resize',resize);resize();
+
+let sdk=null,inAd=false;
+const call=fn=>{try{if(sdk)fn(sdk)}catch(e){}};
+function restart(){reset();state='play';call(k=>k.game.gameplayStart())}
+function adThenRestart(){
+  if(!sdk)return restart();
+  inAd=true;
+  const done=()=>{inAd=false;restart()};
+  try{sdk.ad.requestAd('midgame',{adStarted:()=>ac&&ac.suspend(),adFinished:done,adError:done})}catch(e){done()}
+}
+function beep(f,t=.12){
+  if(muted||inAd)return;
+  try{if(sdk&&sdk.game.settings.muteAudio)return}catch(e){}
+  try{
+    ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume();
+    const o=ac.createOscillator(),v=ac.createGain();
+    o.type='triangle';o.frequency.value=f;
+    v.gain.setValueAtTime(.2,ac.currentTime);v.gain.exponentialRampToValueAtTime(.001,ac.currentTime+t);
+    o.connect(v);v.connect(ac.destination);o.start();o.stop(ac.currentTime+t);
+  }catch(e){}
+}
+
+function reset(){
+  stack=[{x:130,w:220,col:COL[0],sq:0}];debris=[];score=0;combo=0;cam=0;msgT=0;spawn();
+}
+function spawn(){
+  const w=stack[stack.length-1].w,left=stack.length%2;
+  cur={x:left?0:W-w,w,dir:left?1:-1,col:COL[stack.length%COL.length],sq:0};
+}
+function tap(){
+  if(inAd)return;
+  if(state==='start'){state='play';beep(500);call(k=>k.game.gameplayStart());return}
+  if(state==='over'){if(performance.now()-overT>600)adThenRestart();return}
+  const top=stack[stack.length-1];
+  let l=Math.max(cur.x,top.x),r=Math.min(cur.x+cur.w,top.x+top.w);
+  if(r<=l){
+    debris.push({x:cur.x,w:cur.w,y:levelY(stack.length),v:0,col:cur.col});
+    cur=null;state='over';overT=performance.now();beep(130,.5);
+    if(score>best){best=score;try{(sdk?sdk.data:localStorage).setItem('jellyBest',String(best))}catch(e){}}
+    call(k=>k.game.gameplayStop());
+    return;
+  }
+  if(Math.abs(cur.x-top.x)<7){
+    combo++;score+=1+combo;
+    let w=cur.w;
+    if(combo>=3)w=Math.min(220,w+14);
+    cur.x=Math.max(0,Math.min(W-w,top.x-(w-cur.w)/2));cur.w=w;
+    msg=combo>=3?'Perfect x'+combo+'! Jelly grows':'Perfect!';msgT=1;
+    beep(500+Math.min(combo,10)*80,.2);
+    if(combo===5)call(k=>k.game.happytime());
+  }else{
+    combo=0;score++;
+    debris.push({x:cur.x<top.x?cur.x:r,w:cur.w-(r-l),y:levelY(stack.length),v:0,col:cur.col});
+    cur.x=l;cur.w=r-l;beep(330);
+  }
+  cur.sq=1;stack.push(cur);spawn();
+}
+const levelY=i=>VH-60-(i+1)*H;
+
+function box(x,y,w,h,col){
+  g.fillStyle=col;g.beginPath();
+  const r=Math.min(14,w/2);
+  if(g.roundRect)g.roundRect(x,y,w,h,r);else g.rect(x,y,w,h);
+  g.fill();
+}
+function jelly(b,y,scared){
+  const k=Math.sin(b.sq*12)*b.sq*7,x=b.x-k/2,w=b.w+k;
+  box(x,y+k,w,H-2-k,b.col);
+  box(x+6,y+k+5,Math.max(0,w-12),6,'rgba(255,255,255,.4)');
+  if(w<44)return;
+  const m=x+w/2;
+  g.fillStyle='#27305a';g.strokeStyle='#27305a';g.lineWidth=2.5;
+  g.beginPath();g.arc(m-11,y+21,3.5,0,7);g.arc(m+11,y+21,3.5,0,7);g.fill();
+  g.beginPath();
+  if(scared)g.arc(m,y+31,4,0,7);else g.arc(m,y+25,8,.3,2.84);
+  g.stroke();
+}
+function text(t,y,size,col='#fff'){
+  g.font='900 '+size+'px "Trebuchet MS",system-ui,sans-serif';g.textAlign='center';
+  g.lineJoin='round';g.lineWidth=size/6;g.strokeStyle='#27305a';
+  g.strokeText(t,W/2,y);g.fillStyle=col;g.fillText(t,W/2,y);
+}
+
+let last=0;
+function loop(t){
+  const dt=Math.min((t-last)/1000,.033);last=t;
+  if(state==='play'){
+    cur.x+=cur.dir*Math.min(520,210+stack.length*7)*dt;
+    if(cur.x<=0){cur.x=0;cur.dir=1}
+    if(cur.x>=W-cur.w){cur.x=W-cur.w;cur.dir=-1}
+  }
+  cam+=(Math.max(0,stack.length*H-260)-cam)*Math.min(1,dt*6);
+  stack.forEach(b=>b.sq=Math.max(0,b.sq-dt*2));
+  msgT=Math.max(0,msgT-dt);
+
+  const hue=(200+stack.length*3)%360;
+  g.fillStyle='hsl('+hue+',80%,66%)';g.fillRect(0,0,cw,ch);
+  g.fillStyle='rgba(255,255,255,.5)';
+  for(let i=0;i<6;i++){
+    const x=(i*233+t*.012)%(cw+200)-100,y=(i*157+cam*.3*s)%(ch+100)-50;
+    g.beginPath();g.arc(x,y,26,0,7);g.arc(x+28,y+6,20,0,7);g.arc(x-28,y+8,18,0,7);g.fill();
+  }
+
+  g.save();g.translate(ox,oy);g.scale(s,s);
+  g.save();g.translate(0,cam);
+  box(-800,VH-60,2080,600,'#3fae5a');
+  stack.forEach((b,i)=>jelly(b,levelY(i)));
+  if(cur&&state!=='start')jelly(cur,levelY(stack.length),cur.w<70);
+  debris.forEach(d=>{d.v+=1400*dt;d.y+=d.v*dt;box(d.x,d.y,d.w,H-2,d.col)});
+  debris=debris.filter(d=>d.y+cam<1200);
+  g.restore();
+
+  if(state==='start'){
+    text('Jelly Tower',180,60,'#ffe14d');
+    text('Tap or press Space',260,28);
+    text('Stack the jellies as high as you can',300,20);
+  }else{
+    text(score,90,60);
+    if(msgT>0)text(msg,140,26,'#ffe14d');
+  }
+  if(state==='over'){
+    text('Splat!',220,58,'#ff5d8f');
+    text('Score '+score+'   Best '+best,280,28);
+    text('Tap to play again',325,24);
+  }
+  g.restore();
+  requestAnimationFrame(loop);
+}
+
+addEventListener('pointerdown',e=>{if(e.target!==mb){e.preventDefault();tap()}});
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(!e.repeat)tap()}});
+addEventListener('contextmenu',e=>e.preventDefault());
+mb.onclick=()=>{muted=!muted;mb.textContent='Sound: '+(muted?'off':'on');mb.blur()};
+
+async function start(){
+  try{
+    const k=window.CrazyGames.SDK;await k.init();
+    if(k.environment!=='disabled')sdk=k;
+  }catch(e){}
+  call(k=>k.game.loadingStart());
+  try{if(sdk)best=Math.max(best,+sdk.data.getItem('jellyBest')||0)}catch(e){}
+  reset();
+  call(k=>k.game.loadingStop());
+  requestAnimationFrame(loop);
+}
+start();
+</script>
+</body>
+</html>
